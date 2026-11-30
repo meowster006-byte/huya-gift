@@ -10,13 +10,31 @@ import os
 import sys
 import time
 import json
+import argparse
+import re
+import subprocess
 from playwright.sync_api import sync_playwright
 
 DEFAULT_ACCOUNT = os.getenv("HUYA_ACCOUNT", "").strip()
 DEFAULT_PASSWORD = os.getenv("HUYA_PASSWORD", "").strip()
 
 
-def get_cookie():
+def sync_github_secret(cookie_string: str, repository: str) -> None:
+    """通过 gh 的标准输入更新 Secret，不在命令行或日志中暴露 Cookie。"""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("仓库必须写成 OWNER/REPO")
+    result = subprocess.run(
+        ["gh", "secret", "set", "HUYA_COOKIE", "--repo", repository],
+        input=cookie_string,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("更新 GitHub Secret 失败；请检查 gh auth status 和仓库权限")
+
+
+def get_cookie(repository: str | None = None):
     print("=" * 60)
     print("            虎牙 Cookie 获取助手            ")
     print("=" * 60)
@@ -42,22 +60,23 @@ def get_cookie():
         print("[1/3] 正在打开虎牙个人中心...")
         page.goto("https://i.huya.com/")
 
-        # 尝试自动切换到密码登录并预填账号密码
-        try:
-            iframe_elem = page.wait_for_selector("#UDBSdkLgn_iframe", timeout=8000)
-            if iframe_elem:
-                frame = iframe_elem.content_frame()
-                pwd_tab = frame.locator("text=密码登录")
-                if pwd_tab.is_visible():
-                    pwd_tab.click()
-                    time.sleep(0.5)
-                    if DEFAULT_ACCOUNT:
-                        frame.locator("#username").fill(DEFAULT_ACCOUNT)
-                    if DEFAULT_PASSWORD:
-                        frame.locator("#password").fill(DEFAULT_PASSWORD)
-                    print(f"[提示] 已预填账号 [{DEFAULT_ACCOUNT}]，请在弹出窗口中点击登录（如有滑块请拖动）。")
-        except Exception:
-            pass
+        # 云端同步模式保留扫码页，避免切到密码登录后看不到二维码。
+        if not repository:
+            try:
+                iframe_elem = page.wait_for_selector("#UDBSdkLgn_iframe", timeout=8000)
+                if iframe_elem:
+                    frame = iframe_elem.content_frame()
+                    pwd_tab = frame.locator("text=密码登录")
+                    if pwd_tab.is_visible():
+                        pwd_tab.click()
+                        time.sleep(0.5)
+                        if DEFAULT_ACCOUNT:
+                            frame.locator("#username").fill(DEFAULT_ACCOUNT)
+                        if DEFAULT_PASSWORD:
+                            frame.locator("#password").fill(DEFAULT_PASSWORD)
+                        print(f"[提示] 已预填账号 [{DEFAULT_ACCOUNT}]，请在弹出窗口中点击登录（如有滑块请拖动）。")
+            except Exception:
+                pass
 
         print("[2/3] 等待登录完成（最长等待 300 秒）...")
         logged_in = False
@@ -103,6 +122,16 @@ def get_cookie():
         print("🎉 恭喜！虎牙 Cookie 提取成功！")
         print("本地保存位置: huya_cookie.txt & huya_cookies.json")
         print("=" * 70)
+        if repository:
+            try:
+                sync_github_secret(cookie_string, repository)
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"[错误] {exc}")
+                browser.close()
+                return False
+            print(f"已更新 {repository} 的 HUYA_COOKIE Secret。")
+            browser.close()
+            return True
         print("\n【GitHub Actions 配置指南】：")
         print("1. 进入您的 GitHub 项目仓库")
         print("2. 点击 Settings -> Secrets and variables -> Actions")
@@ -116,5 +145,8 @@ def get_cookie():
 
 
 if __name__ == "__main__":
-    success = get_cookie()
+    parser = argparse.ArgumentParser(description="扫码登录并获取虎牙 Cookie")
+    parser.add_argument("--sync-github", metavar="OWNER/REPO", help="登录后更新指定仓库的 HUYA_COOKIE Secret（需先运行 gh auth login）")
+    args = parser.parse_args()
+    success = get_cookie(args.sync_github)
     sys.exit(0 if success else 1)
