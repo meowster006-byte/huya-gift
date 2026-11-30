@@ -325,8 +325,9 @@ def push_wecom_message(summary: Dict[str, Any], config: Dict[str, Any]) -> None:
     """统一向企业微信群机器人 Webhook 及 Actions Summary 推送执行报告."""
     text_content = build_report_text(summary)
 
-    # 1. 写入 GitHub Actions 页面报告
-    write_github_summary("虎牙每日助手 · 执行报告", text_content)
+    # Actions 报告可能出现在公开仓库页面，账号只在此处脱敏。
+    public_summary = {**summary, "account": mask_account(summary.get("account", ""))}
+    write_github_summary("虎牙每日助手 · 执行报告", build_report_text(public_summary))
 
     ctx = ssl.create_default_context()
 
